@@ -2,7 +2,7 @@
  * Shows printer status and the AMS like in Bambu Studio / Handy, and manages spools.
  * No build step, no external dependencies. */
 const DOMAIN = "bambu_filament_manager";
-const CARD_VERSION = "0.8.0";
+const CARD_VERSION = "0.8.1";
 
 const I18N = {
   en: {
@@ -991,8 +991,8 @@ ha-icon{--mdc-icon-size:16px;vertical-align:-3px}
 .btn.danger{background:#e04040;color:#fff}.btn.flat.danger{background:transparent;color:#e04040}
 .btn.wide{width:100%;justify-content:center;margin:8px 0;padding:10px}.btn.tog{color:var(--bfc-text);font-weight:700}
 .icon-btn{margin-left:auto;background:none;border:none;color:var(--bfc-text);cursor:pointer;padding:6px;--mdc-icon-size:22px}
-.overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:12px}
-.dialog{background:var(--bfc-bg);color:var(--bfc-text);border-radius:18px;width:min(460px,100%);max-height:92vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.7);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);z-index:9999;display:flex;align-items:center;justify-content:center;padding:12px}
+.dialog{background:var(--primary-background-color,#1c1c1c);background-image:linear-gradient(var(--card-background-color,transparent),var(--card-background-color,transparent));color:var(--bfc-text);border-radius:18px;width:min(460px,100%);max-height:92vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.5)}
 .dh{display:flex;align-items:center;gap:12px;padding:14px 14px 8px;position:sticky;top:0;background:var(--bfc-bg);z-index:1}
 .dt{font-weight:700;font-size:1.1em}.ds{font-size:.85em;color:var(--bfc-sub)}
 .dbody{padding:4px 14px 16px}
