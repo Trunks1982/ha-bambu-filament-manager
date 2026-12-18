@@ -16,6 +16,7 @@ from .const import (
     CONF_LOW_THRESHOLD,
     CONF_BED_AUTO,
     CONF_HUMIDITY,
+    CONF_USB_DAYS,
     CONF_SHOPPING_LIST,
     CONF_NOTIFY_BED,
     CONF_NOTIFY_INSUFFICIENT,
@@ -278,6 +279,9 @@ class FilamentManagerOptionsFlow(CloudSteps, OptionsFlow):
                     selector.EntitySelector(selector.EntitySelectorConfig(domain="todo")),
                 vol.Optional(CONF_HUMIDITY, default=opts[CONF_HUMIDITY]): selector.NumberSelector(
                     selector.NumberSelectorConfig(min=0, max=100, step=1, unit_of_measurement="%",
+                                                  mode=selector.NumberSelectorMode.BOX)),
+                vol.Optional(CONF_USB_DAYS, default=opts[CONF_USB_DAYS]): selector.NumberSelector(
+                    selector.NumberSelectorConfig(min=0, max=365, step=1, unit_of_measurement="d",
                                                   mode=selector.NumberSelectorMode.BOX)),
                 vol.Optional(CONF_DEFAULT_SPOOL_WEIGHT, default=opts[CONF_DEFAULT_SPOOL_WEIGHT]): grams(1000),
                 vol.Optional(CONF_DEFAULT_NET_WEIGHT, default=opts[CONF_DEFAULT_NET_WEIGHT]): grams(5000),

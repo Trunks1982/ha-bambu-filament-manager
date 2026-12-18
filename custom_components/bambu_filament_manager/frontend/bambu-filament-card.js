@@ -2,7 +2,7 @@
  * Shows printer status and the AMS like in Bambu Studio / Handy, and manages spools.
  * No build step, no external dependencies. */
 const DOMAIN = "bambu_filament_manager";
-const CARD_VERSION = "0.7.0";
+const CARD_VERSION = "0.8.0";
 
 const I18N = {
   en: {
@@ -28,6 +28,11 @@ const I18N = {
     dry_start: "Start drying", dry_stop: "Stop", drying_left: "left", dry_rec: "Recommended by the loaded spools", dry_max: "max.",
     dry_pla: "PLA is loaded in this AMS – too much heat can deform filament and spools. Check the recommendation of the spool.",
     dry_printing: "The printer is printing – drying may be refused or slow down the print.", dry_started: "Drying started", dry_stopped: "Drying stopped",
+    last_print: "Last print", history: "Print history", reprint: "Print again", print_now: "Start print", plate: "Plate", filaments: "Filament → slot",
+    choose_slot: "choose slot…", not_enough: "not enough", other_color: "other color", other_type: "other material", bed_level: "Bed leveling", flow_cali: "Flow calibration",
+    timelapse: "Timelapse", busy: "The printer is busy – printing is possible again when it is finished.", plate_free: "Is the build plate empty?", print_started: "Print sent to the printer",
+    no_history: "No prints in the cache of the Bambu Lab integration yet.", today: "today", yesterday: "yesterday", same_settings: "Prints with the slicer settings of the file (layers, infill, temperatures, supports).",
+    show_history: "Show print history",
   },
   de: {
     status: { running: "Druckt", pause: "Pausiert", finish: "Fertig", failed: "Fehlgeschlagen", idle: "Bereit", prepare: "Vorbereitung", slicing: "Slicen", init: "Startet", offline: "Offline", unknown: "Unbekannt" },
@@ -52,6 +57,11 @@ const I18N = {
     dry_start: "Trocknen starten", dry_stop: "Stopp", drying_left: "noch", dry_rec: "Empfehlung der eingelegten Rollen", dry_max: "max.",
     dry_pla: "In diesem AMS steckt PLA – zu viel Hitze kann Filament und Spulen verformen. Bitte die Empfehlung der Rolle beachten.",
     dry_printing: "Der Drucker druckt gerade – das Trocknen wird evtl. abgelehnt oder bremst den Druck.", dry_started: "Trocknung gestartet", dry_stopped: "Trocknung gestoppt",
+    last_print: "Letzter Druck", history: "Druckverlauf", reprint: "Nochmal drucken", print_now: "Druck starten", plate: "Platte", filaments: "Filament → Slot",
+    choose_slot: "Slot wählen…", not_enough: "reicht nicht", other_color: "andere Farbe", other_type: "anderes Material", bed_level: "Bett nivellieren", flow_cali: "Fluss-Kalibrierung",
+    timelapse: "Zeitraffer", busy: "Der Drucker ist beschäftigt – drucken geht wieder, wenn er fertig ist.", plate_free: "Ist die Druckplatte leer?", print_started: "Druck an den Drucker geschickt",
+    no_history: "Noch keine Drucke im Zwischenspeicher der Bambu-Lab-Integration.", today: "heute", yesterday: "gestern", same_settings: "Druckt mit den Slicer-Einstellungen der Datei (Schichten, Füllung, Temperaturen, Stützen).",
+    show_history: "Druckverlauf zeigen",
   },
 };
 
@@ -84,6 +94,9 @@ class BambuFilamentCard extends HTMLElement {
     this._sort = "name";
     this._sig = "";
     this._camTimer = null;
+    this._hist = null; // {prints, busy, can_control}
+    this._histKey = null;
+    this._histOpen = false;
   }
 
   static getStubConfig() { return { show_spools: true }; }
@@ -94,6 +107,7 @@ class BambuFilamentCard extends HTMLElement {
         { name: "printer", selector: { device: { integration: "bambu_lab" } } },
         { name: "show_camera", selector: { boolean: {} } },
         { name: "show_spools", selector: { boolean: {} } },
+        { name: "show_history", selector: { boolean: {} } },
       ],
       computeLabel: (s) => {
         const l = (document.querySelector("home-assistant")?.hass?.locale?.language || "en").startsWith("de") ? I18N.de : I18N.en;
@@ -103,7 +117,7 @@ class BambuFilamentCard extends HTMLElement {
   }
 
   setConfig(config) {
-    this._config = { show_spools: true, show_camera: false, ...config };
+    this._config = { show_spools: true, show_camera: false, show_history: true, ...config };
     this._sig = "";
     if (this._hass) this._render();
   }
@@ -196,10 +210,12 @@ class BambuFilamentCard extends HTMLElement {
         this._amsHtml(p, true);
       return;
     }
+    this._maybeLoadHistory(p);
     main.innerHTML = this._headHtml(p) + this._camHtml(p) + this._bannerHtml() + this._amsHtml(p) +
+      (this._config.show_history ? this._historyHtml() : "") +
       (this._config.show_spools ? this._listHtml() : "");
     this._startCam();
-    if (this._dialog && this._dialog.type === "slot" && !root.activeElement) this._renderDialog();
+    if (this._dialog && ["slot", "print"].includes(this._dialog.type) && !root.activeElement) this._renderDialog();
   }
 
   _headHtml(p) {
@@ -327,6 +343,126 @@ class BambuFilamentCard extends HTMLElement {
     }).join("")}</div>`;
   }
 
+  // ------------------------------------------------------------------ print history
+  _maybeLoadHistory(p) {
+    if (!this._config.show_history) return;
+    // reload when the printer status changes (new print cached, print finished)
+    const key = `${p.device_id}|${this._sv(p.entities.print_status)}|${this._sv(p.entities.subtask_name)}`;
+    if (key === this._histKey) return;
+    this._histKey = key;
+    this._loadHistory(p);
+  }
+
+  async _loadHistory(p = this._printer) {
+    try {
+      this._hist = await this._hass.callWS({ type: `${DOMAIN}/history`, device_id: p.device_id, limit: 20 });
+    } catch (e) { this._hist = { prints: [], error: e?.message || String(e) }; }
+    this._render();
+    if (this._dialog?.type === "print") this._renderDialog();
+  }
+
+  _g(v) { return `${(Math.round(num(v) * 10) / 10).toLocaleString(this._hass.locale?.language || undefined)} g`; }
+
+  _dur(sec) {
+    const m = Math.round(num(sec) / 60);
+    return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+  }
+
+  _when(iso) {
+    const t = this._t, d = new Date(iso), lang = this._hass.locale?.language || undefined;
+    if (isNaN(d)) return "";
+    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diff = Math.round((day(new Date()) - day(d)) / 864e5);
+    const time = d.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+    if (diff === 0) return `${t.today} ${time}`;
+    if (diff === 1) return `${t.yesterday} ${time}`;
+    return `${d.toLocaleDateString(lang, { day: "2-digit", month: "2-digit" })} ${time}`;
+  }
+
+  _filDots(pr) {
+    return (pr.match || pr.info?.filaments || []).map((f) => `<span class="fd" title="${esc(f.type)} ${Math.round(num(f.grams))} g${f.label ? ` → ${esc(f.label)}` : ""}"><span class="dot xs" style="${fillStyle([f.color])}"></span>${esc(f.type)}${f.label ? `<b>→${esc(f.label)}</b>` : ""}</span>`).join("");
+  }
+
+  _histRow(pr, i, big = false) {
+    const info = pr.info || {};
+    const warn = (pr.match || []).some((m) => !m.label || m.enough === false || !m.type_ok);
+    return `<div class="hrow ${big ? "big" : ""}" data-a="hist-open" data-i="${i}">
+      ${pr.thumb_url ? `<img class="hthumb" src="${esc(pr.thumb_url)}" alt="" loading="lazy">` : `<div class="hthumb icon"><ha-icon icon="mdi:cube-outline"></ha-icon></div>`}
+      <div class="rinfo"><div class="rn" title="${esc(pr.name)}">${esc(pr.name)}</div>
+        <div class="rs">${esc(this._when(pr.modified))}${info.seconds ? ` · ${this._dur(info.seconds)}` : ""}${info.grams ? ` · ${this._g(info.grams)}` : ""}${info.plate > 1 ? ` · ${esc(this._t.plate)} ${info.plate}` : ""}</div>
+        <div class="fds">${this._filDots(pr)}${warn ? `<ha-icon class="hwarn" icon="mdi:alert"></ha-icon>` : ""}</div></div>
+      ${big ? `<button class="btn sm" data-a="hist-open" data-i="${i}" ${this._hist?.busy ? "disabled" : ""}><ha-icon icon="mdi:printer-3d"></ha-icon>${esc(this._t.reprint)}</button>` : `<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon>`}
+    </div>`;
+  }
+
+  _historyHtml() {
+    const t = this._t, h = this._hist;
+    if (!h) return "";
+    const prints = h.prints || [];
+    if (!prints.length) return h.error ? "" : `<div class="hist"><div class="hh"><ha-icon icon="mdi:history"></ha-icon>${esc(t.last_print)}</div><div class="msg sm">${esc(t.no_history)}</div></div>`;
+    return `<div class="hist">
+      <div class="hh"><ha-icon icon="mdi:history"></ha-icon>${esc(t.last_print)}</div>
+      ${this._histRow(prints[0], 0, true)}
+      ${prints.length > 1 ? `<button class="btn flat tog" data-a="hist-toggle"><ha-icon icon="mdi:${this._histOpen ? "chevron-up" : "chevron-down"}"></ha-icon>${esc(t.history)} (${prints.length})</button>` : ""}
+      ${this._histOpen ? `<div class="list">${prints.slice(1).map((pr, i) => this._histRow(pr, i + 1)).join("")}</div>` : ""}
+    </div>`;
+  }
+
+  _printDialog() {
+    const t = this._t, d = this._dialog, p = this._printer;
+    const pr = (this._hist?.prints || [])[d.i];
+    if (!pr) return `<div class="msg">–</div>`;
+    const info = pr.info || {};
+    const trays = p.units.flatMap((u) => u.trays).map((tr) => ({ tr, a: this._st(tr.entity_id)?.attributes || {}, v: this._trayView(tr) }))
+      .filter((x) => !x.v.emptyTray);
+    const rows = (pr.match || []).map((m, i) => {
+      const sel = d.slots[i] ?? m.tray;
+      const x = trays.find((y) => y.tr.entity_id === sel);
+      const rest = x ? x.v.grams : null;
+      const warns = [];
+      if (!x) warns.push(t.choose_slot);
+      else {
+        if (String(x.a.type || "").toUpperCase() !== String(m.type).toUpperCase()) warns.push(t.other_type);
+        else if (hex6(x.a.color) !== hex6(m.color) && x.tr.entity_id !== m.tray) warns.push(t.other_color);
+        else if (x.tr.entity_id === m.tray && m.color_ok === false) warns.push(t.other_color);
+        if (rest !== null && rest < num(m.grams)) warns.push(`${t.not_enough} (${Math.round(rest)} g)`);
+      }
+      return `<div class="prow">
+        <span class="dot" style="${fillStyle([m.color])}"></span>
+        <div class="rinfo"><div class="rn">${esc(m.type)} <small>${this._g(m.grams)}</small></div>
+          ${warns.length ? `<div class="pwarn">${warns.map(esc).join(" · ")}</div>` : ""}</div>
+        <ha-icon icon="mdi:arrow-right"></ha-icon>
+        ${x ? `<span class="dot" style="${fillStyle(x.v.colors)}"></span>` : `<span class="dot" style="background:transparent"></span>`}
+        <select class="inp psel" data-f="pslot" data-i="${i}">
+          <option value="">${esc(t.choose_slot)}</option>
+          ${trays.map((y) => `<option value="${esc(y.tr.entity_id)}" ${y.tr.entity_id === sel ? "selected" : ""}>${esc(y.tr.label)} · ${esc(y.a.type || "")} ${esc(y.v.spool?.name || y.a.name || "")}${y.v.grams !== null ? ` · ${Math.round(y.v.grams)} g` : ""}</option>`).join("")}
+        </select></div>`;
+    }).join("");
+    const chosen = (pr.match || []).map((m, i) => d.slots[i] ?? m.tray);
+    const typeOf = (eid) => String(this._st(eid)?.attributes?.type || "").toUpperCase();
+    const valid = chosen.length && chosen.every(Boolean) && new Set(chosen).size === chosen.length &&
+      (pr.match || []).every((m, i) => typeOf(chosen[i]) === String(m.type).toUpperCase());
+    const busy = this._hist?.busy || ["running", "pause", "prepare", "slicing", "init"].includes(this._sv(p.entities.print_status));
+    const blocked = busy || p.can_control === false;
+    return `<div class="dh"><ha-icon icon="mdi:printer-3d" style="--mdc-icon-size:30px;color:var(--bfc-accent)"></ha-icon>
+        <div><div class="dt">${esc(pr.name)}</div><div class="ds">${esc(this._when(pr.modified))}${info.seconds ? ` · ${this._dur(info.seconds)}` : ""}${info.grams ? ` · ${this._g(info.grams)}` : ""}${info.plate ? ` · ${esc(t.plate)} ${info.plate}` : ""}</div></div>
+        <button class="icon-btn" data-a="close"><ha-icon icon="mdi:close"></ha-icon></button></div>
+      <div class="dbody form">
+        ${pr.thumb_url ? `<img class="pbig" src="${esc(pr.thumb_url)}" alt="">` : ""}
+        <div class="note">${esc(t.same_settings)}</div>
+        ${p.can_control === false ? `<div class="note warn"><ha-icon icon="mdi:lock-outline"></ha-icon> ${esc(t.no_control)}</div>` : ""}
+        ${busy ? `<div class="note warn"><ha-icon icon="mdi:printer-3d-nozzle-alert"></ha-icon> ${esc(t.busy)}</div>` : ""}
+        <div class="sec">${esc(t.filaments)}</div>
+        ${rows || `<div class="msg sm">–</div>`}
+        <label class="chk"><input type="checkbox" data-f="p_bed" ${d.bed ? "checked" : ""}> ${esc(t.bed_level)}</label>
+        <label class="chk"><input type="checkbox" data-f="p_flow" ${d.flow ? "checked" : ""}> ${esc(t.flow_cali)}</label>
+        <label class="chk"><input type="checkbox" data-f="p_tl" ${d.tl ? "checked" : ""}> ${esc(t.timelapse)}</label>
+        <div class="note"><ha-icon icon="mdi:information-outline"></ha-icon> ${esc(t.plate_free)}</div>
+        <div class="err" id="err"></div>
+        <div class="dact"><button class="btn" data-a="print-start" ${blocked || !valid || d.sending ? "disabled" : ""}><ha-icon icon="mdi:play"></ha-icon>${esc(t.print_now)}</button></div>
+      </div>`;
+  }
+
   _monthHtml() {
     const m = this._data.month || {}, t = this._t;
     if (!num(m.grams)) return "";
@@ -396,7 +532,8 @@ class BambuFilamentCard extends HTMLElement {
   _renderDialog() {
     const root = this.shadowRoot.getElementById("dlg");
     if (!this._dialog) { root.innerHTML = ""; return; }
-    const html = this._dialog.type === "slot" ? this._slotDialog() : this._dialog.type === "dry" ? this._dryDialog() : this._editDialog();
+    const ty = this._dialog.type;
+    const html = ty === "slot" ? this._slotDialog() : ty === "dry" ? this._dryDialog() : ty === "print" ? this._printDialog() : this._editDialog();
     root.innerHTML = `<div class="overlay" data-a="overlay"><div class="dialog" role="dialog">${html}</div></div>`;
   }
 
@@ -640,6 +777,14 @@ class BambuFilamentCard extends HTMLElement {
 
   _onChange(e) {
     const el = e.target;
+    if (this._dialog?.type === "print") {
+      const d = this._dialog;
+      if (el.dataset.f === "pslot") { d.slots[parseInt(el.dataset.i, 10)] = el.value || null; this._renderDialog(); }
+      if (el.dataset.f === "p_bed") d.bed = el.checked;
+      if (el.dataset.f === "p_flow") d.flow = el.checked;
+      if (el.dataset.f === "p_tl") d.tl = el.checked;
+      return;
+    }
     if (this._dialog?.type === "dry") {
       if (el.dataset.f === "dry_rotate") this._dialog.rotate = el.checked;
       if (el.dataset.f === "dry_temp") this._renderDialog();  // refresh PLA warning
@@ -710,6 +855,25 @@ class BambuFilamentCard extends HTMLElement {
         const max = u?.model === "AMS HT" ? 85 : 65;
         this._dialog = { type: "dry", dev: el.dataset.dev, temp: Math.min(max, Math.max(45, Math.round(rec) || 45)), hours: Math.min(24, Math.max(1, Math.round(hrs) || 4)), rotate: false };
         this._renderDialog();
+        break;
+      }
+      case "hist-toggle": this._histOpen = !this._histOpen; this._render(); break;
+      case "hist-open": {
+        const i = parseInt(el.dataset.i, 10);
+        this._dialog = { type: "print", i, file: this._hist?.prints?.[i]?.file, slots: [], bed: true, flow: true, tl: false };
+        this._renderDialog();
+        this._loadHistory();  // fresh slot suggestion with the current AMS
+        break;
+      }
+      case "print-start": {
+        const d = this._dialog, pr = (this._hist?.prints || [])[d.i];
+        if (!pr) break;
+        const slots = (pr.match || []).map((m, i) => d.slots[i] ?? m.tray);
+        d.sending = true; this._renderDialog();
+        try {
+          await this._hass.callService(DOMAIN, "reprint", { device_id: this._printer.device_id, file: pr.file, slots, bed_leveling: !!d.bed, flow_cali: !!d.flow, timelapse: !!d.tl });
+          this._dialog = null; this._renderDialog(); this._toast(`${t.print_started}: ${pr.name}`);
+        } catch (err) { d.sending = false; this._renderDialog(); this._err(err?.message || String(err)); }
         break;
       }
       case "dry-chip": this._dialog.temp = parseInt(el.dataset.v, 10); this._renderDialog(); break;
@@ -848,6 +1012,13 @@ input[type=color]{width:34px;height:30px;border:none;background:none;padding:0;c
 .confirm{margin-top:12px;padding:10px;border-radius:10px;background:rgba(224,64,64,.12)}
 .chk{display:flex!important;gap:6px;align-items:center;color:var(--bfc-text)!important}
 .hint{font-size:.85em;opacity:.8}.range{width:100%;margin-top:6px;accent-color:#e07020}.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.chipbtn{padding:4px 10px;border-radius:14px;background:var(--bfc-panel);cursor:pointer;font-size:.85em;border:1px solid var(--divider-color,#555)}.chipbtn.on{background:#e07020;color:#fff;border-color:#e07020}.btn:disabled{opacity:.5;cursor:not-allowed}.dryrow{display:flex;align-items:center;gap:6px;margin:-2px 0 8px;padding:6px 8px;border-radius:10px;background:rgba(224,112,32,.14);color:#e07020;font-size:.85em;font-weight:600}.dryrow span{flex:1}.spin{animation:bfcspin 2s linear infinite}@keyframes bfcspin{to{transform:rotate(360deg)}}.grow{flex:1}.month{display:flex;align-items:center;gap:6px;font-size:.85em;color:var(--bfc-sub);margin-top:8px}.err{color:#e04040;font-size:.85em;margin-top:8px;min-height:1em}
+.hist{margin-top:12px}.hh{display:flex;align-items:center;gap:6px;font-weight:700;font-size:.9em;margin-bottom:6px}
+.hrow .rs{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.hrow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:var(--bfc-panel);cursor:pointer}.hrow:hover{background:var(--bfc-slot)}
+.hthumb{width:44px;height:44px;object-fit:contain;border-radius:8px;background:rgba(127,127,127,.15);flex:none}.hrow.big .hthumb{width:60px;height:60px}.hthumb.icon{display:flex;align-items:center;justify-content:center;--mdc-icon-size:24px;color:var(--bfc-sub)}
+.fds{display:flex;flex-wrap:wrap;gap:8px;margin-top:3px;font-size:.75em;color:var(--bfc-sub);align-items:center}.fd{display:inline-flex;align-items:center;gap:3px}.fd b{color:var(--bfc-text)}.dot.xs{width:12px;height:12px}
+.hwarn{color:#e0a020;--mdc-icon-size:15px}.chev{color:var(--bfc-sub)}.hist .list{margin-top:6px}.hist .tog{margin-top:4px}
+.pbig{display:block;max-width:100%;max-height:180px;margin:0 auto 6px;object-fit:contain}
+.prow{display:flex;align-items:center;gap:8px;margin:6px 0}.prow .rinfo{flex:0 1 auto;min-width:70px}.prow small{color:var(--bfc-sub);font-weight:400}.psel{flex:1;min-width:0;margin-top:0;padding:7px 8px;font-size:.9rem!important}.pwarn{font-size:.75em;color:#e0a020}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(80px);background:#323232;color:#fff;padding:10px 16px;border-radius:10px;z-index:10000;opacity:0;transition:all .25s;pointer-events:none;max-width:90vw}
 #toast.show{transform:translateX(-50%);opacity:1}
 `;

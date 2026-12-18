@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 DOMAIN = "bambu_filament_manager"
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 BAMBU_DOMAIN = "bambu_lab"
 
 STORAGE_KEY = DOMAIN
@@ -33,6 +33,7 @@ CONF_DEFAULT_NET_WEIGHT = "default_net_weight"
 CONF_IGNORED_TAGS = "ignored_tags"
 CONF_TRACK_BAMBU_SPOOLS = "track_bambu_spools"
 CONF_SCAN_TARGETS = "scan_targets"
+CONF_USB_DAYS = "usb_cleanup_days"
 
 DEFAULTS = {
     CONF_NOTIFY_TARGETS: [],
@@ -50,6 +51,7 @@ DEFAULTS = {
     CONF_IGNORED_TAGS: [],
     CONF_TRACK_BAMBU_SPOOLS: True,
     CONF_SCAN_TARGETS: [],
+    CONF_USB_DAYS: 0,
 }
 
 # Printer states (sensor with translation_key "print_status")

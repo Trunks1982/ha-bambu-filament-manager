@@ -116,7 +116,8 @@
           "notify_bed": "Warnung wenn das Bett zu kalt eingestellt ist",
           "bed_auto_raise": "Bett beim Druckstart automatisch anheben",
           "shopping_list": "Fast leere Rollen auf diese Liste setzen",
-          "humidity_threshold": "Feuchte-Warnung fürs AMS ab"
+          "humidity_threshold": "Feuchte-Warnung fürs AMS ab",
+          "usb_cleanup_days": "USB-Stick aufräumen nach"
         },
         "data_description": {
           "ignored_tags": "Aufkleber, die du in HA selbst benannt hast, werden sowieso ignoriert. Automatisch benannte („Tag …“) hier eintragen, wenn sie zu etwas anderem gehören (z. B. Tür).",
@@ -125,7 +126,8 @@
           "notify_bed": "Beim Druckstart: Bett-Solltemperatur kleiner als die Rolle braucht (eigener Wert der Rolle, sonst Bambu-Studio-Profil für Drucker und Platte). Mit Knopf zum Anheben.",
           "bed_auto_raise": "Ist das Bett kälter eingestellt als die Rolle braucht (z. B. eigene 110 °C für ASA), setzt der Filament Manager es selbst hoch und meldet das nur. Nur im LAN-Entwicklermodus.",
           "shopping_list": "Z. B. deine Einkaufsliste. Leer = aus. Eine Rolle kommt einmal drauf, wenn sie unter „Fast leer“ fällt.",
-          "humidity_threshold": "Bleibt die Feuchte 10 Minuten darüber, kommt eine Meldung mit Knopf „Jetzt trocknen“ (AMS 2 Pro / HT). 0 = aus. Höchstens alle 12 Stunden."
+          "humidity_threshold": "Bleibt die Feuchte 10 Minuten darüber, kommt eine Meldung mit Knopf „Jetzt trocknen“ (AMS 2 Pro / HT). 0 = aus. Höchstens alle 12 Stunden.",
+          "usb_cleanup_days": "Löscht Kamera-Aufnahmen/Zeitraffer, die älter sind, vom USB-Stick des Druckers, dazu Druckdateien, die Home Assistant schon hat (die 5 neuesten bleiben). Läuft täglich und nach jedem Druck. 0 = aus."
         }
       },
       "printer": {
@@ -403,6 +405,68 @@
         },
         "replace": {
           "name": "Vorhandene Rollen ersetzen"
+        }
+      }
+    },
+    "reprint": {
+      "name": "Nochmal drucken",
+      "description": "Druckt eine Datei aus dem Druckverlauf erneut. Die Filamente werden automatisch den eingelegten AMS-Slots zugeordnet (Profil, Material, Farbe).",
+      "fields": {
+        "file": {
+          "name": "Datei",
+          "description": "Pfad aus print_history, z. B. prints/cache/123-Teil.gcode.3mf."
+        },
+        "device_id": {
+          "name": "Drucker",
+          "description": "Nur bei mehreren Druckern nötig."
+        },
+        "slots": {
+          "name": "Slots",
+          "description": "Optional: ein Slot pro Filament des Drucks, z. B. [\"A2\"]. Leer = automatisch."
+        },
+        "bed_leveling": {
+          "name": "Bett nivellieren",
+          "description": "Vor dem Druck das Bett vermessen."
+        },
+        "flow_cali": {
+          "name": "Fluss-Kalibrierung",
+          "description": "Vor dem Druck den Fluss kalibrieren."
+        },
+        "timelapse": {
+          "name": "Zeitraffer",
+          "description": "Zeitraffer aufnehmen."
+        }
+      }
+    },
+    "print_history": {
+      "name": "Druckverlauf",
+      "description": "Listet die letzten Drucke aus dem Zwischenspeicher der Bambu-Lab-Integration mit vorgeschlagenen Slots.",
+      "fields": {
+        "device_id": {
+          "name": "Drucker",
+          "description": "Nur bei mehreren Druckern nötig."
+        },
+        "limit": {
+          "name": "Anzahl",
+          "description": "Wie viele Drucke."
+        }
+      }
+    },
+    "clean_usb": {
+      "name": "USB-Stick aufräumen",
+      "description": "Löscht Kamera-Aufnahmen und Zeitraffer, die älter als die angegebenen Tage sind, vom USB-Stick des Druckers, dazu alte Druckdateien, die Home Assistant schon gespeichert hat (die 5 neuesten bleiben immer).",
+      "fields": {
+        "device_id": {
+          "name": "Drucker",
+          "description": "Nur bei mehreren Druckern nötig."
+        },
+        "dry_run": {
+          "name": "Nur anzeigen",
+          "description": "Nur auflisten, was gelöscht würde."
+        },
+        "days": {
+          "name": "Älter als (Tage)",
+          "description": "Standard: Wert aus den Optionen."
         }
       }
     }

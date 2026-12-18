@@ -44,6 +44,7 @@ class Tray:
     label: str  # short label like in Bambu Studio: A1, B3, HT1, Ext
     slot: int
     external: bool = False
+    ams_id: int = -1  # global tray number used in print commands (ams_mapping)
 
 
 @dataclass
@@ -100,6 +101,7 @@ class Printer:
                             "label": t.label,
                             "slot": t.slot,
                             "external": t.external,
+                            "ams_id": t.ams_id,
                         }
                         for t in u.trays
                     ],
@@ -191,10 +193,12 @@ def discover(hass: HomeAssistant) -> list[Printer]:
                     if is_ht:
                         key = f"AMS HT {ht_no}"
                         label = f"HT{ht_no}"
+                        gid = idx if idx >= 128 else 127 + idx
                     else:
                         key = f"AMS {idx} Tray {slot}"
                         label = f"{_letter(idx)}{slot}"
-                    trays.append(Tray(e.entity_id, e.unique_id, key, label, slot))
+                        gid = (idx - 1) * 4 + slot - 1
+                    trays.append(Tray(e.entity_id, e.unique_id, key, label, slot, ams_id=gid))
                 unit.trays = sorted(trays, key=lambda t: t.slot)
                 if unit.trays:
                     ams_units.append((idx if not is_ht else 1000 + idx, unit))
@@ -208,7 +212,8 @@ def discover(hass: HomeAssistant) -> list[Printer]:
                     if e.domain == "sensor" and (e.translation_key or "").startswith("external_spool"):
                         key = "External Spool" if no == 1 else f"External Spool {no}"
                         unit.trays.append(
-                            Tray(e.entity_id, e.unique_id, key, "Ext" if no == 1 else f"Ext{no}", no, True)
+                            Tray(e.entity_id, e.unique_id, key, "Ext" if no == 1 else f"Ext{no}", no, True,
+                                 ams_id=253 + no)
                         )
                 if unit.trays:
                     ext_units.append((no, unit))

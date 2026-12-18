@@ -116,7 +116,8 @@
           "notify_bed": "Warn when the bed is set too cold",
           "bed_auto_raise": "Raise the bed automatically at print start",
           "shopping_list": "Put almost empty spools on this list",
-          "humidity_threshold": "AMS humidity warning from"
+          "humidity_threshold": "AMS humidity warning from",
+          "usb_cleanup_days": "Clean USB stick after"
         },
         "data_description": {
           "ignored_tags": "Stickers you named yourself in HA are ignored anyway. Add automatically named ones (“Tag …”) here if they belong to something else (e.g. a door).",
@@ -125,7 +126,8 @@
           "notify_bed": "At print start: bed target lower than the spool needs (the spool's own value, otherwise the Bambu Studio profile for printer and plate). With a button to raise it.",
           "bed_auto_raise": "If the bed is set colder than the spool needs (e.g. your own 110 °C for ASA), the Filament Manager raises it itself and only reports it. LAN developer mode only.",
           "shopping_list": "E.g. your shopping list. Empty = off. A spool is added once when it drops below “almost empty”.",
-          "humidity_threshold": "If humidity stays above for 10 minutes you get a message with a “dry now” button (AMS 2 Pro / HT). 0 = off. At most every 12 hours."
+          "humidity_threshold": "If humidity stays above for 10 minutes you get a message with a “dry now” button (AMS 2 Pro / HT). 0 = off. At most every 12 hours.",
+          "usb_cleanup_days": "Deletes camera recordings/timelapses older than this from the printer's USB stick, and print files Home Assistant already has (5 newest stay). Runs daily and after each print. 0 = off."
         }
       },
       "printer": {
@@ -403,6 +405,68 @@
         },
         "replace": {
           "name": "Replace existing spools"
+        }
+      }
+    },
+    "reprint": {
+      "name": "Print again",
+      "description": "Prints a file from the print history again. The filaments are assigned to the loaded AMS slots automatically (profile, material, color).",
+      "fields": {
+        "file": {
+          "name": "File",
+          "description": "Path from print_history, e.g. prints/cache/123-Part.gcode.3mf."
+        },
+        "device_id": {
+          "name": "Printer",
+          "description": "Only needed with several printers."
+        },
+        "slots": {
+          "name": "Slots",
+          "description": "Optional: one slot per filament of the print, e.g. [\"A2\"]. Empty = automatic."
+        },
+        "bed_leveling": {
+          "name": "Bed leveling",
+          "description": "Level the bed before printing."
+        },
+        "flow_cali": {
+          "name": "Flow calibration",
+          "description": "Calibrate the flow before printing."
+        },
+        "timelapse": {
+          "name": "Timelapse",
+          "description": "Record a timelapse."
+        }
+      }
+    },
+    "print_history": {
+      "name": "Print history",
+      "description": "Lists the last prints cached by the Bambu Lab integration with the suggested slots.",
+      "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "Only needed with several printers."
+        },
+        "limit": {
+          "name": "Number",
+          "description": "How many prints."
+        }
+      }
+    },
+    "clean_usb": {
+      "name": "Clean USB stick",
+      "description": "Deletes camera recordings and timelapses older than the given days from the printer's USB stick, and old print files that Home Assistant already keeps (the 5 newest always stay).",
+      "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "Only needed with several printers."
+        },
+        "dry_run": {
+          "name": "Only show",
+          "description": "List what would be deleted without deleting."
+        },
+        "days": {
+          "name": "Older than (days)",
+          "description": "Default: value from the options."
         }
       }
     }

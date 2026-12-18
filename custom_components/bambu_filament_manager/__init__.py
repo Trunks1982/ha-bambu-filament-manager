@@ -1,8 +1,10 @@
 """Bambu Filament Manager – spool inventory, NFC and AMS card for ha-bambulab printers."""
 from __future__ import annotations
 
+from datetime import timedelta
 import logging
 from pathlib import Path
+from urllib.parse import quote
 from typing import Any
 
 import voluptuous as vol
@@ -65,6 +67,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_catalog)
     websocket_api.async_register_command(hass, ws_get)
+    websocket_api.async_register_command(hass, ws_history)
     _register_services(hass)
     return True
 
@@ -147,6 +150,38 @@ def _register_services(hass: HomeAssistant) -> None:
     async def import_spools(call: ServiceCall) -> ServiceResponse:
         return await _manager(hass).async_import(call.data["data"], call.data.get("replace", False))
 
+    async def reprint(call: ServiceCall) -> ServiceResponse:
+        return await _manager(hass).async_reprint(
+            call.data.get("device_id"), call.data["file"], call.data.get("slots"),
+            call.data["bed_leveling"], call.data["flow_cali"], call.data["timelapse"],
+        )
+
+    async def print_history(call: ServiceCall) -> ServiceResponse:
+        r = await _manager(hass).async_history(call.data.get("device_id"), call.data["limit"])
+        for pr in r["prints"]:
+            pr["modified"] = _iso(pr["modified"])
+        return r
+
+    hass.services.async_register(DOMAIN, "reprint", reprint,
+                                 vol.Schema({vol.Optional("device_id"): cv.string,
+                                             vol.Required("file"): cv.string,
+                                             vol.Optional("slots"): vol.All(cv.ensure_list, [vol.Any(None, cv.string)]),
+                                             vol.Optional("bed_leveling", default=True): cv.boolean,
+                                             vol.Optional("flow_cali", default=True): cv.boolean,
+                                             vol.Optional("timelapse", default=False): cv.boolean}),
+                                 supports_response=SupportsResponse.OPTIONAL)
+    async def clean_usb(call: ServiceCall) -> ServiceResponse:
+        return await _manager(hass).async_clean_usb(call.data.get("device_id"), call.data["dry_run"], call.data.get("days"))
+
+    hass.services.async_register(DOMAIN, "clean_usb", clean_usb,
+                                 vol.Schema({vol.Optional("device_id"): cv.string,
+                                             vol.Optional("dry_run", default=False): cv.boolean,
+                                             vol.Optional("days"): vol.All(vol.Coerce(int), vol.Range(1, 3650))}),
+                                 supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, "print_history", print_history,
+                                 vol.Schema({vol.Optional("device_id"): cv.string,
+                                             vol.Optional("limit", default=10): vol.All(vol.Coerce(int), vol.Range(1, 100))}),
+                                 supports_response=SupportsResponse.ONLY)
     hass.services.async_register(DOMAIN, "export_spools", export_spools, vol.Schema({}),
                                  supports_response=SupportsResponse.ONLY)
     hass.services.async_register(DOMAIN, "import_spools", import_spools,
@@ -212,3 +247,32 @@ def ws_get(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg:
 @callback
 def ws_catalog(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     connection.send_result(msg["id"], {"filaments": _manager(hass).catalog_list()})
+
+
+def _iso(ts: float) -> str:
+    from homeassistant.util import dt as dt_util  # noqa: PLC0415
+
+    return dt_util.as_local(dt_util.utc_from_timestamp(ts)).isoformat()
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/history",
+    vol.Optional("device_id"): str,
+    vol.Optional("limit", default=20): vol.All(int, vol.Range(1, 100)),
+})
+@websocket_api.async_response
+async def ws_history(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Cached prints of ha-bambulab with thumbnails (signed URLs) and suggested slots."""
+    from homeassistant.components.http.auth import async_sign_path  # noqa: PLC0415
+
+    r = await _manager(hass).async_history(msg.get("device_id"), msg["limit"])
+    for pr in r["prints"]:
+        pr["modified"] = _iso(pr["modified"])
+        thumb = pr.pop("thumb", None)
+        pr["thumb_url"] = None
+        if thumb:
+            raw = f"/api/bambu_lab/file_cache/{r['serial']}/{thumb}"
+            signed = async_sign_path(hass, raw, timedelta(hours=24), refresh_token_id=connection.refresh_token_id)
+            path, _, query = signed.partition("?")
+            pr["thumb_url"] = f"{quote(path)}?{query}"
+    connection.send_result(msg["id"], r)

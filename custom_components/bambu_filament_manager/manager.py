@@ -17,7 +17,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -39,6 +39,7 @@ from .const import (
     CONF_NOTIFY_UNKNOWN_TAG,
     CONF_SCAN_TARGETS,
     CONF_TRACK_BAMBU_SPOOLS,
+    CONF_USB_DAYS,
     DEFAULTS,
     DOMAIN,
     EMPTY_UUID,
@@ -52,6 +53,7 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
 )
+from . import history, usb
 from .printer import Printer, Tray, discover
 from .texts import t
 
@@ -144,6 +146,7 @@ class FilamentManager:
         self.stats: dict[str, dict[str, Any]] = data.get("stats", {})  # "YYYY-MM" -> {grams, cost, materials}
         self.catalog = await self.hass.async_add_executor_job(self._load_catalog)
 
+        self._unsubs.append(async_track_time_change(self.hass, self._usb_daily, hour=4, minute=17, second=0))
         self._unsubs.append(self.hass.bus.async_listen("tag_scanned", self._on_tag_scanned))
         self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_phone_action))
         self._unsubs.append(self.hass.bus.async_listen("telegram_callback", self._on_telegram_callback))
@@ -1031,6 +1034,11 @@ class FilamentManager:
             }
             await self._consume_job(printer, job.get("name") or "", weights, factor, job.get("spools") or {},
                                     job.get("consumed") or {})
+            if int(self.options[CONF_USB_DAYS]) > 0:
+                async def _later(_now: Any, dev: str = printer.device_id) -> None:
+                    await self._usb_auto(dev)
+
+                self._unsubs.append(async_call_later(self.hass, int(os.environ.get("BFM_USB_DELAY", 600)), _later))
             await self._changed(spools_changed=True)
 
     async def _check_bed(self, printer: Printer, job: dict[str, Any]) -> None:
@@ -1388,6 +1396,248 @@ class FilamentManager:
             added += 1
         await self._changed(spools_changed=True)
         return {"added": added, "updated": updated}
+
+    # ------------------------------------------------------------------ print history / reprint
+    def printer_by_device(self, device_id: str | None) -> Printer | None:
+        if not device_id:
+            return self.printers[0] if self.printers else None
+        for p in self.printers:
+            if p.device_id == device_id or any(u.device_id == device_id for u in p.units):
+                return p
+        return None
+
+    def _cache_dirs(self, printer: Printer) -> list[Path]:
+        return history.cache_dirs(self.hass.config.config_dir, dict(self.hass.config.media_dirs), printer.serial)
+
+    @staticmethod
+    def _color_dist(a: str, b: str) -> float:
+        a, b = norm_color(a), norm_color(b)
+        return sum((int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) ** 2 for i in (0, 2, 4)) ** 0.5
+
+    def _loaded_trays(self, printer: Printer) -> list[dict[str, Any]]:
+        out = []
+        for tray in printer.trays:
+            st = self.hass.states.get(tray.entity_id)
+            attrs = dict(st.attributes) if st else {}
+            if not st or st.state in ("unavailable", "unknown") or attrs.get("empty") or tray.ams_id < 0:
+                continue
+            name, rest = self.tray_remaining(tray)
+            out.append({
+                "tray": tray, "color": norm_color(attrs.get("color")), "type": str(attrs.get("type") or ""),
+                "filament_id": str(attrs.get("filament_id") or ""), "name": name or attrs.get("name") or "",
+                "rest": rest,
+            })
+        return out
+
+    def match_filaments(self, printer: Printer, filaments: list[dict[str, Any]],
+                        chosen: list[str | None] | None = None) -> list[dict[str, Any]]:
+        """Pick a slot for every filament of a print, like Bambu Studio does.
+
+        Same filament profile counts most, then the same material, then the closest color.
+        Every slot is used only once. `chosen` (tray entity ids, same order) overrides the choice.
+        """
+        loaded = self._loaded_trays(printer)
+        by_entity = {x["tray"].entity_id: x for x in loaded}
+        result: dict[int, dict[str, Any] | None] = {}
+        used: set[str] = set()
+        for i, eid in enumerate(chosen or []):
+            if eid and eid in by_entity and i < len(filaments):
+                result[i] = by_entity[eid]
+                used.add(eid)
+        pairs = []
+        for i, f in enumerate(filaments):
+            if i in result:
+                continue
+            for x in loaded:
+                same_type = bool(f["type"]) and f["type"].upper() == x["type"].upper()
+                same_id = bool(f["filament_id"]) and f["filament_id"] == x["filament_id"]
+                if not (same_type or same_id):
+                    continue
+                score = (100 if same_id else 0) + (10 if same_type else 0) + 9 * (1 - self._color_dist(f["color"], x["color"]) / 442)
+                pairs.append((score, i, x))
+        for _score, i, x in sorted(pairs, key=lambda p: -p[0]):
+            if i in result or x["tray"].entity_id in used:
+                continue
+            result[i] = x
+            used.add(x["tray"].entity_id)
+        out = []
+        for i, f in enumerate(filaments):
+            x = result.get(i)
+            row = dict(f)
+            if x is None:
+                row.update(tray=None, label=None, ams_id=None)
+            else:
+                tray = x["tray"]
+                row.update(
+                    tray=tray.entity_id, label=tray.label, ams_id=tray.ams_id, tray_color=x["color"],
+                    tray_type=x["type"], tray_name=x["name"],
+                    rest=None if x["rest"] is None else round(x["rest"], 1),
+                    enough=None if x["rest"] is None else x["rest"] >= f["grams"],
+                    type_ok=f["type"].upper() == x["type"].upper(),
+                    color_ok=self._color_dist(f["color"], x["color"]) < 60,
+                )
+            out.append(row)
+        return out
+
+    async def async_history(self, device_id: str | None = None, limit: int = 30) -> dict[str, Any]:
+        printer = self.printer_by_device(device_id)
+        if printer is None:
+            return {"prints": []}
+        dirs = self._cache_dirs(printer)
+        prints = await self.hass.async_add_executor_job(history.list_prints, dirs, limit)
+        for pr in prints:
+            info = pr.get("info")
+            if info:
+                pr["match"] = self.match_filaments(printer, info["filaments"])
+        status = self._state(printer, "print_status")
+        return {
+            "device_id": printer.device_id,
+            "serial": printer.serial,
+            "prints": prints,
+            "busy": status in ACTIVE_STATES,
+            "can_control": self.can_control(printer),
+        }
+
+    def _bambu_print_job(self, printer: Printer) -> Any:
+        """print_job object of ha-bambulab for FTP check/upload (internal API, may change)."""
+        for coord in (self.hass.data.get(BAMBU_DOMAIN) or {}).values():
+            get_model = getattr(coord, "get_model", None)
+            if not callable(get_model):
+                continue
+            try:
+                model = get_model()
+                if str(model.info.serial) == printer.serial:
+                    job = model.print_job
+                    if hasattr(job, "async_ftp_file_check") and hasattr(job, "async_ftp_upload_file"):
+                        return job
+            except Exception:  # noqa: BLE001
+                continue
+        return None
+
+    async def _usb_daily(self, _now: Any) -> None:
+        if int(self.options[CONF_USB_DAYS]) > 0:
+            for p in list(self.printers):
+                await self._usb_auto(p.device_id)
+
+    async def _usb_auto(self, device_id: str) -> None:
+        try:
+            r = await self.async_clean_usb(device_id)
+            if r["deleted"]:
+                _LOGGER.info("USB stick cleaned: %s files, %s MB freed", len(r["deleted"]), r["freed_mb"])
+        except HomeAssistantError as err:
+            _LOGGER.debug("USB cleanup skipped: %s", err)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("USB cleanup failed")
+
+    async def async_clean_usb(self, device_id: str | None = None, dry_run: bool = False,
+                              days: int | None = None, keep: int = 5) -> dict[str, Any]:
+        """Delete old videos and print files (that HA has cached) from the printer's USB stick."""
+        lang = self.lang
+        printer = self.printer_by_device(device_id)
+        if printer is None:
+            raise ServiceValidationError(t(lang, "err_no_printer"))
+        if self._state(printer, "online") == "off":
+            raise ServiceValidationError(t(lang, "err_offline"))
+        if self._state(printer, "print_status") in ACTIVE_STATES:
+            raise ServiceValidationError(t(lang, "err_busy"))
+        days = int(self.options[CONF_USB_DAYS]) if days is None else days
+        if days <= 0:
+            raise ServiceValidationError(t(lang, "err_usb_days"))
+        job = self._bambu_print_job(printer)
+        connect = getattr(getattr(job, "_client", None), "ftp_connection", None)
+        if not callable(connect):
+            raise HomeAssistantError(t(lang, "err_no_ftp"))
+        prints = await self.hass.async_add_executor_job(history.list_prints, self._cache_dirs(printer), 1000)
+        cached: set[tuple[str, int]] = set()
+        for pr in prints:
+            fname = pr["file"].rsplit("/", 1)[-1]
+            cached.add((fname, pr["size"]))
+            if fname.startswith(f"{pr['size']}-"):
+                cached.add((fname.removeprefix(f"{pr['size']}-"), pr["size"]))
+        protect = {str(self._state(printer, "gcode_file") or "").rsplit("/", 1)[-1]}
+        result = await self.hass.async_add_executor_job(usb.cleanup, connect, cached, days, keep, protect, dry_run)
+        result["days"] = days
+        return result
+
+    async def async_reprint(
+        self, device_id: str | None, file: str, trays: list[str | None] | None = None,
+        bed_leveling: bool = True, flow_cali: bool = True, timelapse: bool = False,
+    ) -> dict[str, Any]:
+        """Print a cached 3MF again with the filaments currently loaded."""
+        lang = self.lang
+        printer = self.printer_by_device(device_id)
+        if printer is None:
+            raise ServiceValidationError(t(lang, "err_no_printer"))
+        if self._state(printer, "online") == "off":
+            raise ServiceValidationError(t(lang, "err_offline"))
+        if self._state(printer, "print_status") in ACTIVE_STATES:
+            raise ServiceValidationError(t(lang, "err_busy"))
+        if not self.can_control(printer):
+            raise ServiceValidationError(t(lang, "err_no_control"))
+        dirs = self._cache_dirs(printer)
+        path = await self.hass.async_add_executor_job(history.resolve, dirs, file)
+        if path is None:
+            raise ServiceValidationError(t(lang, "err_no_file"))
+        info = await self.hass.async_add_executor_job(history.read_info, path)
+        if not info or not info["filaments"]:
+            raise ServiceValidationError(t(lang, "err_no_info"))
+        # a slot can be given as entity id or as label (A1, HT1, Ext)
+        if trays:
+            labels = {tr.label.upper(): tr.entity_id for tr in printer.trays}
+            trays = [labels.get(str(x).upper(), x) if x else None for x in trays]
+            loaded = {x["tray"].entity_id for x in self._loaded_trays(printer)}
+            if any(x and x not in loaded for x in trays) or len([x for x in trays if x]) != len({x for x in trays if x}):
+                raise ServiceValidationError(t(lang, "err_mapping"))
+        match = self.match_filaments(printer, info["filaments"], trays)
+        for row in match:
+            if row["ams_id"] is None:
+                raise ServiceValidationError(t(lang, "err_no_match", type=row["type"], color="#" + row["color"][:6]))
+            if not row["type_ok"]:
+                raise ServiceValidationError(t(lang, "err_type", slot=row["label"], have=row["tray_type"], type=row["type"]))
+        mapping = [-1] * max(f["id"] for f in info["filaments"])
+        for row in match:
+            mapping[row["id"] - 1] = row["ams_id"]
+        use_ams = any(x < 254 for x in mapping if x >= 0)
+
+        size = (await self.hass.async_add_executor_job(path.stat)).st_size
+        rel = path.relative_to(next(d.resolve() for d in dirs if path.is_relative_to(d.resolve()))).as_posix()
+        candidates = history.remote_paths(rel, size)
+        remote = candidates[0]
+        job = self._bambu_print_job(printer)
+        if job is not None:
+            remote = None
+            for cand in candidates:
+                if await job.async_ftp_file_check(cand, size):
+                    remote = cand
+                    break
+            if remote is None:
+                remote = candidates[-1]
+                _LOGGER.info("Uploading %s to the printer as %s", path.name, remote)
+                if not await job.async_ftp_upload_file(str(path), remote):
+                    raise HomeAssistantError(t(lang, "err_upload"))
+        else:
+            _LOGGER.debug("ha-bambulab FTP helpers not found – assuming %s is on the printer", remote)
+
+        data = {
+            "device_id": printer.device_id,
+            "filepath": remote.lstrip("/"),
+            "plate": info["plate"],
+            "timelapse": timelapse,
+            "bed_leveling": bed_leveling,
+            "flow_cali": flow_cali,
+            "vibration_cali": False,
+            "layer_inspect": False,
+            "use_ams": use_ams,
+            "ams_mapping": ",".join(str(x) for x in mapping),
+        }
+        _LOGGER.info("Reprint %s on %s: %s", path.name, printer.name, data)
+        await self.hass.services.async_call(BAMBU_DOMAIN, "print_project_file", data, blocking=True)
+        return {
+            "name": history.display_name(path.name),
+            "plate": info["plate"],
+            "slots": [{"type": r["type"], "color": r["color"], "grams": r["grams"], "slot": r["label"]} for r in match],
+            "ams_mapping": data["ams_mapping"],
+        }
 
     # ------------------------------------------------------------------ export for card
     def as_dict(self) -> dict[str, Any]:
